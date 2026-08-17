@@ -55,6 +55,13 @@ const storage = {
   },
 };
 
+// Saca tildes y pasa a minúscula, para que buscar "datil" encuentre "Dátil"
+const normalizar = (texto) =>
+  texto
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+
 export default function MacrosTracker() {
   const [alimentos, setAlimentos] = useState([]);
   const [registro, setRegistro] = useState([]);
@@ -75,6 +82,7 @@ export default function MacrosTracker() {
   const [vista, setVista] = useState("hoy");
   const [historial, setHistorial] = useState([]);
   const [diaExpandido, setDiaExpandido] = useState(null);
+  const [diaEditando, setDiaEditando] = useState(null);
 
   const [busqueda, setBusqueda] = useState("");
   const [mostrarSugerencias, setMostrarSugerencias] = useState(false);
@@ -150,6 +158,58 @@ export default function MacrosTracker() {
     setEditandoMeta(false);
   };
 
+  const calcularTotales = (items) =>
+    items.reduce(
+      (acc, r) => ({
+        proteina: acc.proteina + r.proteina,
+        carbos: acc.carbos + r.carbos,
+        grasas: acc.grasas + r.grasas,
+        calorias: acc.calorias + r.calorias,
+      }),
+      { proteina: 0, carbos: 0, grasas: 0, calorias: 0 }
+    );
+
+  const guardarHistorial = async (nuevoHistorial) => {
+    setHistorial(nuevoHistorial);
+    await storage.set("historial-dias", JSON.stringify(nuevoHistorial));
+  };
+
+  const handleBorrarDia = (indexReal) => {
+    guardarHistorial(historial.filter((_, i) => i !== indexReal));
+  };
+
+  const handleBorrarItemHistorial = (indexReal, itemId) => {
+    const nuevoHistorial = historial.map((dia, i) => {
+      if (i !== indexReal) return dia;
+      const nuevosItems = dia.items.filter((it) => it.id !== itemId);
+      return { ...dia, items: nuevosItems, totales: calcularTotales(nuevosItems) };
+    });
+    guardarHistorial(nuevoHistorial);
+  };
+
+  const handleEditarGramosHistorial = (indexReal, itemId, nuevosGramosStr) => {
+    const nuevosGramos = parseFloat(nuevosGramosStr);
+    if (!nuevosGramos || nuevosGramos <= 0) return;
+
+    const nuevoHistorial = historial.map((dia, i) => {
+      if (i !== indexReal) return dia;
+      const nuevosItems = dia.items.map((it) => {
+        if (it.id !== itemId) return it;
+        const factor = nuevosGramos / it.gramos;
+        return {
+          ...it,
+          gramos: nuevosGramos,
+          proteina: it.proteina * factor,
+          carbos: it.carbos * factor,
+          grasas: it.grasas * factor,
+          calorias: it.calorias * factor,
+        };
+      });
+      return { ...dia, items: nuevosItems, totales: calcularTotales(nuevosItems) };
+    });
+    guardarHistorial(nuevoHistorial);
+  };
+
   const handleArchivarDia = async (fechaElegida) => {
     let historialPrevio = [];
     try {
@@ -181,7 +241,7 @@ export default function MacrosTracker() {
   };
 
   const alimentosFiltrados = alimentos.filter((a) =>
-    a.nombre.toLowerCase().includes(busqueda.toLowerCase())
+    normalizar(a.nombre).includes(normalizar(busqueda))
   );
 
   const handleAgregarAlimento = () => {
@@ -230,6 +290,25 @@ export default function MacrosTracker() {
 
   const handleBorrarEntrada = (id) => {
     guardarRegistro(registro.filter((r) => r.id !== id));
+  };
+
+  const handleEditarGramosRegistro = (id, nuevosGramosStr) => {
+    const nuevosGramos = parseFloat(nuevosGramosStr);
+    if (!nuevosGramos || nuevosGramos <= 0) return;
+
+    const nuevoRegistro = registro.map((r) => {
+      if (r.id !== id) return r;
+      const factor = nuevosGramos / r.gramos;
+      return {
+        ...r,
+        gramos: nuevosGramos,
+        proteina: r.proteina * factor,
+        carbos: r.carbos * factor,
+        grasas: r.grasas * factor,
+        calorias: r.calorias * factor,
+      };
+    });
+    guardarRegistro(nuevoRegistro);
   };
 
   const handleBorrarAlimento = (id) => {
@@ -292,37 +371,83 @@ export default function MacrosTracker() {
               </p>
             )}
             <div className="flex flex-col gap-2">
-              {[...historial].reverse().map((dia, i) => (
-                <div key={i} className="border border-neutral-100 rounded-lg overflow-hidden">
-                  <button
-                    onClick={() =>
-                      setDiaExpandido(diaExpandido === dia.fecha + i ? null : dia.fecha + i)
-                    }
-                    className="w-full flex justify-between items-center px-3 py-2 bg-neutral-50 hover:bg-neutral-100 text-sm"
-                  >
-                    <span className="font-medium">{dia.fecha}</span>
-                    <span className="text-neutral-500">
-                      {dia.totales.calorias.toFixed(0)} kcal · P:{dia.totales.proteina.toFixed(0)}g C:{dia.totales.carbos.toFixed(0)}g G:{dia.totales.grasas.toFixed(0)}g
-                    </span>
-                  </button>
-                  {diaExpandido === dia.fecha + i && (
-                    <div className="p-3 flex flex-col gap-1">
-                      {dia.items.length === 0 && (
-                        <p className="text-xs text-neutral-400 italic">Sin comidas registradas ese día.</p>
-                      )}
-                      {dia.items.map((item) => (
-                        <div
-                          key={item.id}
-                          className="flex justify-between text-xs text-neutral-600 bg-neutral-50 rounded px-2 py-1"
+              {historial
+                .map((dia, indexReal) => ({ dia, indexReal }))
+                .reverse()
+                .map(({ dia, indexReal }) => {
+                  const claveDia = dia.fecha + indexReal;
+                  return (
+                    <div key={claveDia} className="border border-neutral-100 rounded-lg overflow-hidden">
+                      <div className="w-full flex justify-between items-center px-3 py-2 bg-neutral-50 hover:bg-neutral-100 text-sm">
+                        <button
+                          onClick={() =>
+                            setDiaExpandido(diaExpandido === claveDia ? null : claveDia)
+                          }
+                          className="flex-1 text-left font-medium"
                         >
-                          <span>{item.nombre} — {item.gramos}g</span>
-                          <span>{item.calorias.toFixed(0)} kcal</span>
+                          {dia.fecha}
+                        </button>
+                        <span className="text-neutral-500 mr-3">
+                          {dia.totales.calorias.toFixed(0)} kcal · P:{dia.totales.proteina.toFixed(0)}g C:{dia.totales.carbos.toFixed(0)}g G:{dia.totales.grasas.toFixed(0)}g
+                        </span>
+                        <button
+                          onClick={() => {
+                            setDiaEditando(diaEditando === claveDia ? null : claveDia);
+                            setDiaExpandido(claveDia);
+                          }}
+                          className="text-xs text-neutral-400 hover:text-emerald-600 mr-2"
+                        >
+                          ✎
+                        </button>
+                        <button
+                          onClick={() => handleBorrarDia(indexReal)}
+                          className="text-xs text-neutral-400 hover:text-rose-600"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      {diaExpandido === claveDia && (
+                        <div className="p-3 flex flex-col gap-1">
+                          {dia.items.length === 0 && (
+                            <p className="text-xs text-neutral-400 italic">Sin comidas registradas ese día.</p>
+                          )}
+                          {dia.items.map((item) => (
+                            <div
+                              key={item.id}
+                              className="flex justify-between items-center text-xs text-neutral-600 bg-neutral-50 rounded px-2 py-1"
+                            >
+                              <span className="flex-1">{item.nombre}</span>
+                              {diaEditando === claveDia ? (
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="number"
+                                    defaultValue={item.gramos}
+                                    onBlur={(e) =>
+                                      handleEditarGramosHistorial(indexReal, item.id, e.target.value)
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") e.target.blur();
+                                    }}
+                                    className="w-14 border border-neutral-300 rounded px-1 py-0.5 text-xs text-right"
+                                  />
+                                  <span>g</span>
+                                  <button
+                                    onClick={() => handleBorrarItemHistorial(indexReal, item.id)}
+                                    className="text-rose-500 hover:text-rose-700"
+                                  >
+                                    ✕
+                                  </button>
+                                </div>
+                              ) : (
+                                <span>{item.gramos}g · {item.calorias.toFixed(0)} kcal</span>
+                              )}
+                            </div>
+                          ))}
                         </div>
-                      ))}
+                      )}
                     </div>
-                  )}
-                </div>
-              ))}
+                  );
+                })}
             </div>
           </div>
         ) : (
@@ -586,9 +711,19 @@ export default function MacrosTracker() {
                   key={r.id}
                   className="flex justify-between items-center bg-neutral-50 rounded-lg px-3 py-2 text-sm"
                 >
-                  <span>
-                    {r.nombre} — {r.gramos}g
-                  </span>
+                  <span className="flex-1">{r.nombre}</span>
+                  <div className="flex items-center gap-1 mx-2">
+                    <input
+                      type="number"
+                      defaultValue={r.gramos}
+                      onBlur={(e) => handleEditarGramosRegistro(r.id, e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") e.target.blur();
+                      }}
+                      className="w-16 border border-neutral-300 rounded-md px-1.5 py-1 text-xs text-right"
+                    />
+                    <span className="text-xs text-neutral-400">g</span>
+                  </div>
                   <div className="flex items-center gap-3 text-neutral-500 text-xs">
                     <span>{r.calorias.toFixed(0)} kcal</span>
                     <button
